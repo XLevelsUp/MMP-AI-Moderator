@@ -44,7 +44,21 @@ class Delivery:
 
 def stream_for(content_type: str) -> str:
     q = settings.queue
+    if content_type == "certificate":
+        return q.certificate_stream
     return q.video_stream if content_type == "video" else q.image_stream
+
+
+def max_waiting(content_type: str) -> int:
+    q = settings.queue
+    if content_type == "certificate":
+        return q.certificate_max_waiting
+    return q.video_max_waiting if content_type == "video" else q.image_max_waiting
+
+
+def all_streams() -> tuple[str, ...]:
+    q = settings.queue
+    return q.image_stream, q.video_stream, q.certificate_stream
 
 
 JOB_FIELDS = {f.name for f in fields(Job)}
@@ -74,7 +88,7 @@ class JobQueue:
 
     async def ensure_groups(self) -> None:
         q = settings.queue
-        for stream in (q.image_stream, q.video_stream):
+        for stream in all_streams():
             try:
                 await self.redis.xgroup_create(stream, q.group, id="0", mkstream=True)
             except ResponseError as exc:
@@ -82,17 +96,18 @@ class JobQueue:
                     raise
 
     async def enqueue(self, job: Job) -> None:
-        q = settings.queue
-        limit = q.video_max_waiting if job.content_type == "video" else q.image_max_waiting
         stream = stream_for(job.content_type)
-        if await self.redis.xlen(stream) >= limit:
+        if await self.redis.xlen(stream) >= max_waiting(job.content_type):
             raise QueueFull()
         await self.redis.xadd(stream, {k: str(v) for k, v in asdict(job).items()})
 
     async def next_job(self, consumer: str, *, video_first: bool = False) -> Delivery | None:
-        """The next waiting job, photos before videos unless video_first. Never blocks."""
+        """The next waiting job: photos, then certificates, then videos (videos first when video_first).
+        Never blocks."""
         q = settings.queue
-        streams = [q.video_stream, q.image_stream] if video_first else [q.image_stream, q.video_stream]
+        streams = [q.image_stream, q.certificate_stream, q.video_stream]
+        if video_first:
+            streams = [q.video_stream, q.image_stream, q.certificate_stream]
         for stream in streams:
             while True:  # a bad entry is dropped and the next one read
                 found = await self.redis.xreadgroup(q.group, consumer, {stream: ">"}, count=1)
@@ -116,7 +131,7 @@ class JobQueue:
         """Jobs handed to a worker but not finished: in progress, or left behind by a dead worker."""
         q = settings.queue
         total = 0
-        for stream in (q.image_stream, q.video_stream):
+        for stream in all_streams():
             try:
                 summary = await self.redis.xpending(stream, q.group)
             except ResponseError:  # no group yet: nothing pending
@@ -128,7 +143,7 @@ class JobQueue:
         """Jobs a dead worker left behind, each with how many times it has been handed out."""
         q = settings.queue
         taken = []
-        for stream in (q.image_stream, q.video_stream):
+        for stream in all_streams():
             claimed = await self.redis.xautoclaim(
                 stream, q.group, consumer, min_idle_time=q.reclaim_idle_seconds * 1000, count=q.reclaim_batch,
             )

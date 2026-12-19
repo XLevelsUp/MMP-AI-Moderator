@@ -21,6 +21,7 @@ dependencies = [
     "pillow-heif>=1.8.1",
     "psycopg[binary]>=3.3.6",
     "pydantic>=2.14.1",
+    "pypdfium2>=5.15",
     "python-dotenv>=1.2.4",
     "python-multipart>=0.0.32",
     "pyyaml>=6.0.3",

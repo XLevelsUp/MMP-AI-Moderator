@@ -57,7 +57,8 @@ async def ready():
     try:
         await redis.ping()
         q = settings.queue
-        waiting = {"image": await redis.xlen(q.image_stream), "video": await redis.xlen(q.video_stream)}
+        waiting = {"image": await redis.xlen(q.image_stream), "video": await redis.xlen(q.video_stream),
+                   "certificate": await redis.xlen(q.certificate_stream)}
         workers = len([key async for key in redis.scan_iter(f"{settings.worker.heartbeat_key}*")])
     except RedisError as exc:
         return JSONResponse(status_code=503, content={"status": "unavailable", "redis": str(exc)})

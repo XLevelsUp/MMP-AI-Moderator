@@ -66,9 +66,10 @@ class SmaugDetector:
         self.probability([Image.new("RGB", (64, 64), "gray")])
 
     @torch.inference_mode()
-    def probability(self, images: list[Image.Image]) -> list[float]:
-        """Probability that each picture is AI-generated (crop logits averaged, then sigmoid)."""
-        crops = settings.ai_label.crops
+    def probability(self, images: list[Image.Image], crops: int | None = None) -> list[float]:
+        """Probability that each picture is AI-generated (crop logits averaged, then sigmoid).
+        crops: None = settings.ai_label.crops (pet uploads); certificates pass their own."""
+        crops = crops or settings.ai_label.crops
         flat = [{"image": view} for image in images for view in views(image, crops)]
         logits = self.model.encode(flat, batch_size=settings.ml.batch_size, convert_to_tensor=True)
         return torch.sigmoid(logits.float().view(len(images), crops).mean(1)).tolist()

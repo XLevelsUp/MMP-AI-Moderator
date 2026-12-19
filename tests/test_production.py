@@ -101,7 +101,7 @@ def test_health_ready_reports_queue_and_workers(client, redis_server, monkeypatc
     fakeredis.FakeRedis(server=redis_server).set(f"{settings.worker.heartbeat_key}w1", "1")
     r = client.get("/health/ready")
     assert r.status_code == 200
-    assert r.json()["workers_running"] == 1 and r.json()["waiting"] == {"image": 0, "video": 0}
+    assert r.json()["workers_running"] == 1 and r.json()["waiting"] == {"image": 0, "video": 0, "certificate": 0}
 
 
 def test_health_ready_is_503_without_redis(client, monkeypatch):

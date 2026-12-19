@@ -1,3 +1,4 @@
+import hashlib
 from time import perf_counter, time
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -7,8 +8,9 @@ from fastapi.concurrency import run_in_threadpool
 from redis.exceptions import RedisError
 
 from app.api.security import require_api_key
-from app.api.schemas import ContentContext, ContentType, ModerationRequest, ModerationResponse
+from app.api.schemas import AiCheckRequest, ContentContext, ContentType, ModerationRequest, ModerationResponse
 from app.cache.idempotency import IdempotencyStore, UploadKey, get_idempotency_store
+from app.certificates.store import link_allowed as certificate_link_allowed
 from app.core.config import settings
 from app.core.logging import log_problem, log_result
 from app.core.versioning import current_model_version
@@ -51,6 +53,47 @@ async def moderate_content(request: ModerationRequest, queue: Annotated[JobQueue
         raise HTTPException(
             status_code=503,
             detail="Too many uploads are waiting. Try again shortly.",
+            headers={"Retry-After": str(settings.queue.retry_after_seconds)},
+        )
+    except RedisError as exc:
+        log_problem(503, content_id, f"redis unavailable: {exc}")
+        raise HTTPException(status_code=503, detail="Queue unavailable. Try again shortly.")
+    return Response(status_code=202)
+
+
+@router.post(
+    "/api/v1/ai-check",
+    status_code=202,
+    response_class=Response,
+    dependencies=[Depends(require_api_key)],
+)
+async def ai_check(request: AiCheckRequest, queue: Annotated[JobQueue, Depends(get_job_queue)]):
+    """Pet certificate: is it AI-made? Answers at once with no data; a worker writes the result to
+    the certificate row (MMP-149). The app retries up to 3 times: the same request is queued once."""
+    cfg = settings.certificate_ai
+    if not cfg.enabled:
+        raise HTTPException(status_code=404, detail="Not available.")
+    if not allowed_link(request.media_url) or not certificate_link_allowed(request.media_url):
+        raise HTTPException(status_code=422, detail="media_url must be an HTTPS link to the certificate storage.")
+    content_id = uuid4()
+    # The file is part of the key: a new file on the same row is a new check.
+    digest = hashlib.sha256(request.media_url.encode()).hexdigest()[:32]
+    seen_key = f"{cfg.dedupe_key_prefix}{request.media_id}:{digest}"
+    job = Job(str(content_id), "", "", "pet_certificate", str(request.media_id), request.media_url,
+              "certificate", "", cfg.version, time())
+    try:
+        if not await queue.redis.set(seen_key, str(content_id), nx=True, ex=cfg.dedupe_ttl_seconds):
+            return Response(status_code=202)  # already queued or done
+        try:
+            await queue.enqueue(job)
+        except BaseException:
+            await queue.redis.delete(seen_key)  # not queued: the app's retry must get through
+            raise
+    except QueueFull:
+        log_problem(503, content_id, "certificate queue is full")
+        raise HTTPException(
+            status_code=503,
+            detail="Too many checks are waiting. Try again shortly.",
             headers={"Retry-After": str(settings.queue.retry_after_seconds)},
         )
     except RedisError as exc:

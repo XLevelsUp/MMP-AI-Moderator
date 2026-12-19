@@ -54,6 +54,13 @@ class ModerationRequest(BaseModel):
         return self
 
 
+class AiCheckRequest(BaseModel):
+    """POST /api/v1/ai-check: nothing else goes in the body (spec section 6)."""
+
+    media_id: UUID      # the certificate row the result is written to
+    media_url: str      # the original uploaded file: an image or a PDF
+
+
 class BreedCheck(BaseModel):
     """Claimed breed vs the photo. Recorded only: it never changes the decision. Not built yet, so
     today every answer says not_checked."""

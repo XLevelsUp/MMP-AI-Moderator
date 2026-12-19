@@ -24,6 +24,8 @@ class IntakeResult:
 def max_bytes_for(content_type: str) -> int:
     if content_type == "video":
         return settings.limits.video_max_bytes
+    if content_type == "certificate":
+        return settings.certificate_ai.max_bytes
     return settings.limits.image_max_bytes
 
 

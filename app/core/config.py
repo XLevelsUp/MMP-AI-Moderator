@@ -87,6 +87,8 @@ class QueueSettings(StrictModel):
     max_attempts: int = Field(ge=1)
     images_per_video: int = Field(ge=1)
     redis_retry_seconds: float = Field(gt=0)
+    certificate_stream: str
+    certificate_max_waiting: int = Field(ge=1)
 
 
 class ToolsSettings(StrictModel):
@@ -530,6 +532,26 @@ class AiLabelSettings(StrictModel):
     video_frames: int = Field(ge=1)        # detector frames of a video the model looks at
 
 
+class CertificateAiSettings(StrictModel):
+    """POST /api/v1/ai-check: is a pet certificate AI-made? (MMP-149, spec section 6)."""
+
+    enabled: bool                          # false = the route answers 404
+    version: str                           # in the worker's log line with each result
+    threshold: float = Field(gt=0, lt=1)   # Smaug probability from which ai_generated is "true"
+    crops: Literal[1, 3]                   # 3: a certificate is a whole page, one centre crop misses most of it
+    max_bytes: int = Field(ge=1)           # larger downloads stop and count as unreadable
+    render_max_side: int = Field(ge=64)    # a PDF's page 1 is drawn at most this many pixels on its long side
+    buckets: list[str]                     # storage buckets the link may point to; empty = any on media.allowed_hosts
+    table: str                             # schema.table holding the certificate rows
+    id_column: str                         # the row the app names in media_id
+    result_column: str                     # text: "true" / "false" / failed_value
+    score_column: str | None               # the probability, 0-1; null = not stored
+    path_column: str                       # the row's file, for media.check_row_path
+    failed_value: str                      # written when the file can't be read or every attempt failed
+    dedupe_ttl_seconds: int = Field(ge=1)  # the app retries up to 3 times: the same request is queued once
+    dedupe_key_prefix: str
+
+
 class AppSettings(StrictModel):
     environment: Literal["development", "production"]
     api: ApiSettings
@@ -554,6 +576,7 @@ class AppSettings(StrictModel):
     gate1: Gate1Settings
     gate2: Gate2Settings
     ai_label: AiLabelSettings
+    certificate_ai: CertificateAiSettings
     targets: TargetsSettings
 
     @field_validator("temp_dir")

@@ -72,6 +72,8 @@ queue:
   max_attempts: 3              # tried this many times without a result: a moderator looks at it
   images_per_video: 8          # photos go first, but a video waits for at most this many photos
   redis_retry_seconds: 2
+  certificate_stream: mod:jobs:certificate   # POST /api/v1/ai-check (certificate_ai below)
+  certificate_max_waiting: 2000
 
 tools:
   ffprobe: ffprobe
@@ -475,6 +477,28 @@ ai_label:
   threshold: 0.9      # model probability from which ai_generated is true (set from the comparison)
   crops: 1            # Smaug: 1 = centre 528 px crop, about 3x faster; 3 = start, centre, end (more accurate)
   video_frames: 3     # detector frames of a video the model looks at (start, middle, end)
+
+# Pet certificates (ticket MMP-149, spec "Pet certificate check", section 6). The app calls
+# POST /api/v1/ai-check only when its own metadata check found no AI tag. The worker reads the
+# file (image, or page 1 of a PDF), checks metadata again, runs Smaug and writes the answer to
+# the certificate row. Needs the follow-up migration (moderation_service grant, 'failed' value,
+# ai_score column) before the worker can write.
+certificate_ai:
+  enabled: true
+  version: cert-ai-0.1
+  threshold: 0.30       # decided 26 Nov 2026; confirm on ~50 sample certificates
+  crops: 3              # start, centre, end of the page
+  max_bytes: 20971520   # 20 MB
+  render_max_side: 2500 # spec section 1: PDF page 1 at most 2,500 px on the long side
+  buckets: []           # TODO: the certificate bucket's name, once the backend team sends it
+  table: pets.pet_certificates
+  id_column: id
+  result_column: ai_generated
+  score_column: ai_score    # null until the column exists
+  path_column: file_path
+  failed_value: failed
+  dedupe_ttl_seconds: 86400
+  dedupe_key_prefix: "mod:cert:seen:"
 
 targets:   # spec MMP-MOD-2026-001, non-functional requirements
   image_p95_seconds: 3

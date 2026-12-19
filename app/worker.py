@@ -19,6 +19,8 @@ from redis.exceptions import RedisError
 
 from app.api.security import check_production
 from app.cache.idempotency import IdempotencyStore, UploadKey, make_redis
+from app.certificates.ai_check import check_certificate, unreadable
+from app.certificates.store import CertificateStore
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.jobs.queue import Delivery, JobQueue
@@ -35,10 +37,12 @@ logger = logging.getLogger("mmp.worker")
 
 
 class Worker:
-    def __init__(self, queue: JobQueue, store: IdempotencyStore, decisions: DecisionStore, consumer: str, transport=None):
+    def __init__(self, queue: JobQueue, store: IdempotencyStore, decisions: DecisionStore, consumer: str, transport=None,
+                 certificates: CertificateStore | None = None):
         self.queue = queue
         self.store = store
         self.decisions = decisions
+        self.certificates = certificates  # pet certificates' AI check (MMP-149)
         self.consumer = consumer
         self.transport = transport  # tests only: stands in for the network
         self.images_in_a_row = 0
@@ -78,6 +82,8 @@ class Worker:
         """A job leaves the queue only once its result is in the database. On any failure it stays
         there: reclaim() retries it, then give_up() sends it to a moderator."""
         job = delivery.job
+        if job.content_type == "certificate":
+            return await self.process_certificate(delivery)
         ctx = self.context_for(delivery)
         logger.info("job %s %s waited %.1f s", job.content_id, job.content_type, time() - job.queued_at)
         try:
@@ -96,8 +102,40 @@ class Worker:
             # This path, not ctx.path: a quarantined file has already moved out of it.
             remove_temp_file(settings.temp_dir / f"{job.content_id}.upload")
 
+    async def process_certificate(self, delivery: Delivery) -> None:
+        """Pet certificate (POST /api/v1/ai-check): download, read, judge, write two columns of its row.
+        A file we can't read is an answer (failed_value); a download or database problem is retried."""
+        job = delivery.job
+        path = settings.temp_dir / f"{job.content_id}.upload"
+        started = perf_counter()
+        logger.info("job %s certificate waited %.1f s", job.content_id, time() - job.queued_at)
+        try:
+            try:
+                await download_media(job.media_url, "certificate", path, self.transport)
+                result = await asyncio.to_thread(check_certificate, path)
+            except ValidationFailure as failure:  # empty or too large
+                result = unreadable(failure.flag)
+            await asyncio.to_thread(self.certificates.save, job, result)
+            await self.queue.remove(delivery)
+            logger.info("certificate %s ai_generated=%s score=%s source=%s%s ms=%d version=%s",
+                        job.media_id, result.value, result.score, result.source,
+                        f" reason={result.reason}" if result.reason else "",
+                        round((perf_counter() - started) * 1000), job.model_version)
+        except MediaMismatch as exc:
+            logger.error("job %s dropped: the link is not this certificate's file: %s", job.content_id, exc)
+            await self.queue.remove(delivery)
+        except Exception:
+            logger.exception("job %s (certificate) failed, will be retried", job.content_id)
+        finally:
+            remove_temp_file(path)
+
     async def give_up(self, delivery: Delivery) -> None:
         """No decision is possible: zeros are written, the post stays hidden and a moderator looks at it."""
+        if delivery.job.content_type == "certificate":  # the row must not stay "pending" for ever
+            result = unreadable("every attempt failed")
+            await asyncio.to_thread(lambda: self.certificates.save(delivery.job, result, check_path=False))
+            await self.queue.remove(delivery)
+            return
         ctx = self.context_for(delivery)
         ctx.flags.append("check_incomplete")
         response = failure_fallback(ctx.to_response())
@@ -126,7 +164,7 @@ class Worker:
         delivery = await self.queue.next_job(self.consumer, video_first=video_first)
         if delivery is None:
             return False
-        self.images_in_a_row = self.images_in_a_row + 1 if delivery.job.content_type == "image" else 0
+        self.images_in_a_row = self.images_in_a_row + 1 if delivery.job.content_type != "video" else 0
         await self.process(delivery)
         return True
 
@@ -172,7 +210,7 @@ class Worker:
 async def serve() -> None:
     redis = make_redis()
     worker = Worker(JobQueue(redis), IdempotencyStore(redis), DecisionStore(settings.database.url),
-                    f"{socket.gethostname()}-{os.getpid()}")
+                    f"{socket.gethostname()}-{os.getpid()}", certificates=CertificateStore(settings.database.url))
     await worker.run()
 
 
